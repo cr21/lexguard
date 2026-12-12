@@ -1,0 +1,49 @@
+# Local infrastructure for LexGuard. Values come from .env (see .env.example);
+# the same POSTGRES__* / REDIS__* variables are read by src/lexguard/config.py,
+# so the app and the containers always agree.
+# Object storage is Google Cloud Storage (not run locally); see GCS__* in .env.example.
+
+name: lexguard
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: lexguard-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES__USER:-lexguard}
+      POSTGRES_PASSWORD: ${POSTGRES__PASSWORD:-lexguard}
+      POSTGRES_DB: ${POSTGRES__DB:-lexguard}
+    ports:
+      - "${POSTGRES__PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      # Runs once, on first start with an empty volume: enables pgvector.
+      - ./init-db:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: lexguard-redis
+    restart: unless-stopped
+    # Append-only file so the cache/queue survives restarts.
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS__PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+volumes:
+  postgres_data:
+  redis_data:
