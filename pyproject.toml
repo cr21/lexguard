@@ -6,7 +6,10 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "email-validator>=2.4.0",
+    "google-cloud-storage>=3.18.1",
+    "psycopg[binary]>=3.3.10",
     "pydantic-settings>=2.16.4",
+    "redis>=8.2.0",
 ]
 
 [build-system]
@@ -49,14 +52,24 @@ warn_unreachable = true
 pretty = true
 plugins = ["pydantic.mypy"]
 
+# google-cloud-storage ships without type information.
+[[tool.mypy.overrides]]
+module = ["google.cloud", "google.cloud.*"]
+ignore_missing_imports = true
+
 [tool.pydantic-mypy]
 init_typed = true
 warn_required_dynamic_aliases = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Unit tests by default; `make test-integration` runs the ones that need docker compose.
+markers = [
+    "integration: needs the docker-compose services (Postgres, Redis) running",
+]
 addopts = [
     "-ra",
+    "-m", "not integration",
     "--strict-markers",
     "--strict-config",
     "--cov=lexguard",

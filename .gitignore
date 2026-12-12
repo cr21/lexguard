@@ -228,3 +228,6 @@ data/
 .env.*
 !.env.example
 *.pdf
+*.json.key
+*-sa-key.json
+gcp-credentials*.json
