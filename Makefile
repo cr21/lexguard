@@ -1,6 +1,6 @@
 # Common tasks. Run `make` or `make help` to list them.
 .DEFAULT_GOAL := help
-.PHONY: help setup up down logs lint format typecheck test test-integration check
+.PHONY: help setup up down logs lint format typecheck test check
 
 UV := uv run
 
@@ -34,8 +34,5 @@ typecheck: ## Run mypy in strict mode
 
 test: ## Run the unit tests
 	$(UV) pytest
-
-test-integration: ## Run the tests that need the services (run `make up` first)
-	$(UV) pytest -m integration --no-cov
 
 check: lint typecheck test ## Lint, type check and unit tests in one go

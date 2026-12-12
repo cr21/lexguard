@@ -63,13 +63,8 @@ warn_required_dynamic_aliases = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# Unit tests by default; `make test-integration` runs the ones that need docker compose.
-markers = [
-    "integration: needs the docker-compose services (Postgres, Redis) running",
-]
 addopts = [
     "-ra",
-    "-m", "not integration",
     "--strict-markers",
     "--strict-config",
     "--cov=lexguard",
