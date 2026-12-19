@@ -7,8 +7,13 @@ requires-python = ">=3.11"
 dependencies = [
     "email-validator>=2.4.0",
     "google-cloud-storage>=3.18.1",
+    "numpy>=2.4.6",
+    "opencv-python-headless>=5.1.0.95",
+    "pillow>=13.0.0",
     "psycopg[binary]>=3.3.10",
     "pydantic-settings>=2.16.4",
+    "pymupdf>=1.26,<2",  # 2.x has no Intel-mac wheels and pulls onnxruntime
+    "pytesseract>=0.3.13",
     "redis>=8.2.0",
 ]
 
@@ -22,6 +27,7 @@ dev = [
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
+    "rapidfuzz>=3.14.7",
     "ruff>=0.17.7",
 ]
 
@@ -55,6 +61,11 @@ plugins = ["pydantic.mypy"]
 # google-cloud-storage ships without type information.
 [[tool.mypy.overrides]]
 module = ["google.cloud", "google.cloud.*"]
+ignore_missing_imports = true
+
+# pytesseract ships without type information.
+[[tool.mypy.overrides]]
+module = ["pytesseract", "pytesseract.*"]
 ignore_missing_imports = true
 
 [tool.pydantic-mypy]
