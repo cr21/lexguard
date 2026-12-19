@@ -16,9 +16,12 @@ Fields are declared here because the schema IS the design. Method bodies are you
 
 from __future__ import annotations
 
+import json
+import math
+from collections import Counter
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 SCHEMA_VERSION = "1.0"
 
@@ -36,6 +39,17 @@ class BBox(BaseModel):
     y0: float
     x1: float
     y1: float
+
+    @model_validator(mode="after")
+    def _validate_bounds(self) -> BBox:
+        coords = (self.x0, self.y0, self.x1, self.y1)
+        if not all(math.isfinite(c) for c in coords):
+            raise ValueError(f"BBox coordinates must be finite numbers, got {coords!r}")
+        if self.x0 > self.x1:
+            raise ValueError(f"BBox x0 ({self.x0}) must be <= x1 ({self.x1})")
+        if self.y0 > self.y1:
+            raise ValueError(f"BBox y0 ({self.y0}) must be <= y1 ({self.y1})")
+        return self
 
     @property
     def width(self) -> float:
@@ -60,8 +74,8 @@ class BBox(BaseModel):
         return BBox(
             x0=min(self.x0, other.x0),
             y0=min(self.y0, other.y0),
-            x1=min(self.x1, other.x1),
-            y1=min(self.y1, other.y1),
+            x1=max(self.x1, other.x1),
+            y1=max(self.y1, other.y1),
         )
 
     def intersection_over_union(self, other: BBox) -> float:
@@ -70,14 +84,47 @@ class BBox(BaseModel):
         Used in tests to check that the native parser and the OCR parser put the same
         text in roughly the same place on the page.
         """
-        raise NotImplementedError
+        inter_x0 = max(self.x0, other.x0)
+        inter_y0 = max(self.y0, other.y0)
+        inter_x1 = min(self.x1, other.x1)
+        inter_y1 = min(self.y1, other.y1)
+        inter_width = inter_x1 - inter_x0
+        inter_height = inter_y1 - inter_y0
+        if inter_width <= 0.0 or inter_height <= 0.0:
+            return 0.0
+        inter_area = inter_width * inter_height
+        union_area = self.area + other.area - inter_area
+        if union_area <= 0.0:
+            return 0.0
+        iou = inter_area / union_area
+        return max(0.0, min(1.0, iou))
+        # is_overlap = not (
+        #     self.x1 <= other.x0
+        #     or other.x1 <= self.x0
+        #     or self.y1 <= other.y0
+        #     or other.y1 <= self.y0
+        # )
+        # if not is_overlap:
+        #     return 0
+        # else:
+        #     union_area =  self.union(other).area
+        #     intersection_bbox = BBox(
+        #             x0=max(self.x0, other.x0),
+        #             y0=max(self.y0, other.y0),
+        #             x1=min(self.x1, other.x1),
+        #             y1=min(self.y1, other.y1),
+        #         )
+        #     intersection_area=intersection_bbox.area
+        #     return intersection_area/union_area
 
     def scaled(self, factor: float) -> BBox:
         """Return a copy with every coordinate multiplied by ``factor``.
 
         The OCR path calls this with ``72 / dpi`` to turn pixel boxes into points.
         """
-        raise NotImplementedError
+        return BBox(
+            x0=self.x0 * factor, y0=self.y0 * factor, x1=self.x1 * factor, y1=self.y1 * factor
+        )
 
     def normalized(
         self, page_width: float, page_height: float
@@ -86,7 +133,12 @@ class BBox(BaseModel):
 
         Handy for the reviewer UI, which draws highlights on a page image of any size.
         """
-        raise NotImplementedError
+        return (
+            self.x0 / page_width,
+            self.y0 / page_height,
+            self.x1 / page_width,
+            self.y1 / page_height,
+        )
 
 
 class BlockType(StrEnum):
@@ -111,6 +163,7 @@ class ExtractionMethod(StrEnum):
     NATIVE = "native"  # Read from the PDF text layer.
     OCR = "ocr"  # Rendered to an image and recognised with Tesseract.
     HYBRID = "hybrid"  # Native text plus OCR for image regions on the same page.
+    DOCLING_OCR = "docling_ocr"
 
 
 class Word(BaseModel):
@@ -180,7 +233,12 @@ class Page(BaseModel):
             include_furniture: When False (the default), HEADER and FOOTER blocks are left
                 out, which is what chunking and the LLM should see.
         """
-        raise NotImplementedError
+        blocks = self.blocks
+        excluded = set() if include_furniture else {BlockType.FOOTER, BlockType.HEADER}
+        blocks = [b for b in blocks if b.block_type not in excluded]
+        ordered_blocks = sorted(blocks, key=lambda x: x.reading_order)
+        text = "\n\n".join([b.text for b in ordered_blocks])
+        return text
 
 
 class DocumentMetadata(BaseModel):
@@ -197,6 +255,7 @@ class DocumentMetadata(BaseModel):
     parser_version: str = Field(description="Bump when parsing logic changes; enables re-runs.")
     pymupdf_version: str | None = None
     tesseract_version: str | None = None
+    docling_version: str | None = None
     processing_seconds: float | None = Field(default=None, ge=0.0)
 
 
@@ -211,7 +270,8 @@ class Document(BaseModel):
     @property
     def method_summary(self) -> dict[ExtractionMethod, int]:
         """Count of pages per extraction method, e.g. {NATIVE: 10, OCR: 2}."""
-        raise NotImplementedError
+        extraction_counter = dict[ExtractionMethod, int](Counter(p.method for p in self.pages))
+        return extraction_counter
 
     def iter_blocks(self, *, include_furniture: bool = False) -> list[Block]:
         """Return every block of every page in reading order.
@@ -219,20 +279,39 @@ class Document(BaseModel):
         Args:
             include_furniture: Whether to keep HEADER and FOOTER blocks.
         """
-        raise NotImplementedError
+
+        # excluded = {BlockType.FOOTER, BlockType.HEADER}
+        # blocks = [
+        #     block
+        #     for page in sorted(self.pages, key=lambda p: p.page_number)
+        #     for block in page.blocks
+        #     if include_furniture or block.block_type not in excluded
+        # ]
+        # return sorted(blocks, key=lambda b: (b.page_number, b.reading_order))
+        excluded = {BlockType.FOOTER, BlockType.HEADER}
+        ordered_blocks: list[Block] = []
+        for page in sorted(self.pages, key=lambda p: p.page_number):
+            page_blocks = sorted(page.blocks, key=lambda b: b.reading_order)
+            for block in page_blocks:
+                if include_furniture or block.block_type not in excluded:
+                    ordered_blocks.append(block)
+        return ordered_blocks
 
     def full_text(self, *, include_furniture: bool = False) -> str:
         """Return the whole document as text, pages separated by a form feed (\\f).
 
         The form feed lets later code map a character offset back to its page.
         """
-        raise NotImplementedError
+        all_pages = sorted(self.pages, key=lambda x: x.page_number)
+        return "\f".join([p.text(include_furniture=include_furniture) for p in all_pages])
 
     def to_json_bytes(self) -> bytes:
         """Serialise to UTF-8 JSON (stable key order) for storage in GCS or on disk."""
-        raise NotImplementedError
+        payload = self.model_dump(mode="json")
+        return json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
 
     @classmethod
     def from_json_bytes(cls, data: bytes) -> Document:
         """Inverse of ``to_json_bytes``. Must round-trip exactly (there is a test for it)."""
-        raise NotImplementedError
+        payload = json.loads(data.decode("utf-8"))
+        return cls.model_validate(payload)
