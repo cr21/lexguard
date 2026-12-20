@@ -40,6 +40,10 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
 
+      - name: Install Tesseract OCR
+        # The OCR tests call the tesseract binary; pytesseract is only a wrapper.
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr
+
       - name: Install dependencies
         # Python version comes from .python-version; --locked fails if uv.lock is stale.
         run: uv sync --locked --all-groups

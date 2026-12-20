@@ -13,9 +13,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
+import pymupdf
 from PIL import Image
+
+from lexguard.ingestion.errors import CorruptPdfError, EncryptedPdfError, UnsupportedFileError
+
+_PDF_MAGIC = b"%PDF-"
+_PDF_EOF = b"%%EOF"
+_EOF_SEARCH_WINDOW = 1024  # Bytes from the end in which %%EOF must appear.
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +43,7 @@ class RawSpan:
     color: int  # sRGB integer, 0xFFFFFF is white.
     block_index: int  # The backend's own block grouping; a hint, not the final answer.
     line_index: int
+    is_invisible: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,47 +126,140 @@ class PyMuPDFBackend:
             CorruptPdfError: PyMuPDF cannot open them.
             EncryptedPdfError: A password is required.
         """
-        raise NotImplementedError
+        # Magic bytes, not the file extension: an upload called "contract.pdf" can be anything.
+        if not data.startswith(_PDF_MAGIC):
+            raise UnsupportedFileError("not a PDF: the data does not start with %PDF-")
+
+        # MuPDF silently REPAIRS truncated files and opens them with pages that are partly
+        # or wholly empty, so a cut-off download would parse "successfully" with text
+        # missing. Every complete PDF ends with %%EOF (a little trailing junk after it is
+        # common, hence the window), so its absence means the file was truncated.
+        if _PDF_EOF not in data[-_EOF_SEARCH_WINDOW:]:
+            raise CorruptPdfError("truncated PDF: no %%EOF marker at the end of the file")
+
+        try:
+            doc = pymupdf.open(stream=data, filetype="pdf")
+        except (RuntimeError, ValueError) as exc:  # FileDataError subclasses RuntimeError.
+            raise CorruptPdfError(f"PyMuPDF cannot open the PDF: {exc}") from exc
+
+        # needs_pass is only true for a USER password. Owner-password-only files (print or
+        # copy restrictions) open and extract normally, which is what we want.
+        if doc.needs_pass:
+            doc.close()
+            raise EncryptedPdfError("the PDF requires a password to open")
+
+        if doc.page_count == 0:
+            doc.close()
+            raise CorruptPdfError("the PDF has no pages")
+
+        self._doc = doc
 
     @classmethod
     def from_path(cls, path: Path) -> PyMuPDFBackend:
         """Read the file and call the constructor."""
-        raise NotImplementedError
+        return cls(path.read_bytes())
 
     @property
     def page_count(self) -> int:
         """See ``PdfBackend.page_count``."""
-        raise NotImplementedError
+        return int(self._doc.page_count)
 
     @property
     def metadata(self) -> dict[str, Any]:
         """See ``PdfBackend.metadata``."""
-        raise NotImplementedError
+        metadata: dict[str, Any] = {}
+        if self._doc.metadata:
+            metadata = {k: v for k, v in self._doc.metadata.items() if v}
+        return metadata
+
+    def _page(self, page_number: int) -> pymupdf.Page:
+        """Validate a 1-based page_number and return the PyMuPDF Page."""
+        if not 1 <= page_number <= self._doc.page_count:
+            raise IndexError(f"page_number {page_number} out of range 1..{self._doc.page_count}")
+        return self._doc[page_number - 1]
 
     def page_info(self, page_number: int) -> PageInfo:
         """See ``PdfBackend.page_info``."""
-        raise NotImplementedError
+        page = self._page(page_number)
+        rect = page.rect
+        return PageInfo(
+            width=rect.width, height=rect.height, page_number=page_number, rotation=page.rotation
+        )
 
     def spans(self, page_number: int) -> list[RawSpan]:
         """See ``PdfBackend.spans``."""
-        raise NotImplementedError
+        page = self._page(page_number)
+        m = page.rotation_matrix
+        # no need to keep image bytes
+        text_dict = cast(
+            dict[str, Any],
+            page.get_text("dict", flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES),
+        )
+        raw_spans: list[RawSpan] = []
+        for block_id, block in enumerate(text_dict.get("blocks", [])):
+            # If Block Type is 0 = Text Block, 1 = Image Block skipping Image block here
+            if block.get("type") != 0:
+                continue
+            for line_idx, line in enumerate(block.get("lines", [])):
+                for span in line.get("spans", []):
+                    font_name: str = span["font"]
+                    flags: int = span["flags"]
+                    # Render mode 3 (alpha == 0): an invisible OCR layer
+                    alpha: int = span.get("alpha", 255)
+                    # PyMuPDF bold flag is bit 4 (16 == 2**4 == pymupdf.TEXT_FONT_BOLD)
+                    is_bold = bool(flags & pymupdf.TEXT_FONT_BOLD) or ("bold" in font_name.lower())
+                    bbox = span["bbox"]
+                    rottated_bbox = pymupdf.Rect(bbox) * m
+                    r_span = RawSpan(
+                        text=span["text"],
+                        x0=rottated_bbox.x0,
+                        y0=rottated_bbox.y0,
+                        x1=rottated_bbox.x1,
+                        y1=rottated_bbox.y1,
+                        font_name=font_name,
+                        font_size=float(span["size"]),
+                        is_bold=is_bold,
+                        color=int(span["color"]),
+                        block_index=block_id,
+                        line_index=line_idx,
+                        is_invisible=(alpha == 0),
+                    )
+                    raw_spans.append(r_span)
+        return raw_spans
 
     def images(self, page_number: int) -> list[RawImage]:
         """See ``PdfBackend.images``. ``page.get_image_info()`` gives placement boxes."""
-        raise NotImplementedError
+        page = self._page(page_number)
+        m = page.rotation_matrix
+        image_info = page.get_image_info()
+        raw_images: list[RawImage] = []
+        for image in image_info:
+            rottated_bbox = pymupdf.Rect(image["bbox"]) * m
+            raw_images.append(
+                RawImage(
+                    x0=float(rottated_bbox.x0),
+                    y0=float(rottated_bbox.y0),
+                    x1=float(rottated_bbox.x1),
+                    y1=float(rottated_bbox.y1),
+                )
+            )
+        return raw_images
 
     def render(self, page_number: int, dpi: int) -> Image.Image:
         """See ``PdfBackend.render``."""
-        raise NotImplementedError
+        page = self._page(page_number)
+        pix = page.get_pixmap(dpi=dpi, alpha=False)
+        return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
 
     def close(self) -> None:
         """See ``PdfBackend.close``."""
-        raise NotImplementedError
+        if not self._doc.is_closed:
+            self._doc.close()
 
     def __enter__(self) -> PyMuPDFBackend:
         """Return self."""
-        raise NotImplementedError
+        return self
 
     def __exit__(self, *exc_info: object) -> None:
         """Call ``close``."""
-        raise NotImplementedError
+        self.close()
