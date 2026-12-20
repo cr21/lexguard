@@ -760,6 +760,7 @@ dependencies = [
     { name = "pydantic-settings" },
     { name = "pymupdf" },
     { name = "pytesseract" },
+    { name = "rapidfuzz" },
     { name = "redis" },
 ]
 
@@ -769,7 +770,6 @@ dev = [
     { name = "pre-commit" },
     { name = "pytest" },
     { name = "pytest-cov" },
-    { name = "rapidfuzz" },
     { name = "ruff" },
 ]
 
@@ -784,6 +784,7 @@ requires-dist = [
     { name = "pydantic-settings", specifier = ">=2.16.4" },
     { name = "pymupdf", specifier = ">=1.26,<2" },
     { name = "pytesseract", specifier = ">=0.3.13" },
+    { name = "rapidfuzz", specifier = ">=3.14.7" },
     { name = "redis", specifier = ">=8.2.0" },
 ]
 
@@ -793,7 +794,6 @@ dev = [
     { name = "pre-commit", specifier = ">=4.7.0" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "pytest-cov", specifier = ">=7.1.0" },
-    { name = "rapidfuzz", specifier = ">=3.14.7" },
     { name = "ruff", specifier = ">=0.17.7" },
 ]
 

@@ -12,8 +12,9 @@ dependencies = [
     "pillow>=13.0.0",
     "psycopg[binary]>=3.3.10",
     "pydantic-settings>=2.16.4",
-    "pymupdf>=1.26,<2",  # 2.x has no Intel-mac wheels and pulls onnxruntime
+    "pymupdf>=1.26,<2", # 2.x has no Intel-mac wheels and pulls onnxruntime
     "pytesseract>=0.3.13",
+    "rapidfuzz>=3.14.7",
     "redis>=8.2.0",
 ]
 
@@ -27,7 +28,6 @@ dev = [
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
-    "rapidfuzz>=3.14.7",
     "ruff>=0.17.7",
 ]
 
@@ -67,6 +67,11 @@ ignore_missing_imports = true
 [[tool.mypy.overrides]]
 module = ["pytesseract", "pytesseract.*"]
 ignore_missing_imports = true
+
+# Point the editor's language server (basedpyright/pyright) at uv's virtualenv.
+[tool.basedpyright]
+venvPath = "."
+venv = ".venv"
 
 [tool.pydantic-mypy]
 init_typed = true
