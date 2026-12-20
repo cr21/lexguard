@@ -57,6 +57,8 @@ strict = true
 warn_unreachable = true
 pretty = true
 plugins = ["pydantic.mypy"]
+# PyMuPDF 1.x ships partial annotations: allow calling its unannotated functions.
+untyped_calls_exclude = ["pymupdf"]
 
 # google-cloud-storage ships without type information.
 [[tool.mypy.overrides]]
