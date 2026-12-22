@@ -14,6 +14,8 @@ Pages are independent until step 4, so steps 3 can run in parallel later (Day 16
 from __future__ import annotations
 
 import hashlib
+import logging
+import os
 import time
 from dataclasses import dataclass, field, replace
 from importlib.metadata import PackageNotFoundError, version
@@ -22,6 +24,7 @@ from statistics import median
 
 from PIL import Image
 
+from lexguard import storage
 from lexguard.ingestion.backend import PageInfo, PdfBackend, PyMuPDFBackend, RawImage
 from lexguard.ingestion.detection import (
     DetectionThresholds,
@@ -36,6 +39,8 @@ from lexguard.ingestion.layout import (
     body_font_size,
     classify_block_type,
     detect_columns,
+    mark_headers_and_footers,
+    reading_order,
 )
 from lexguard.ingestion.native import (
     DraftBlock,
@@ -45,6 +50,7 @@ from lexguard.ingestion.native import (
 )
 from lexguard.ingestion.ocr import OcrConfig, OcrLine, ocr_page, tesseract_version
 from lexguard.ingestion.schema import (
+    SCHEMA_VERSION,
     BBox,
     Block,
     Document,
@@ -53,6 +59,8 @@ from lexguard.ingestion.schema import (
     Page,
     Word,
 )
+
+logger = logging.getLogger(__name__)
 
 PARSER_VERSION = "0.2.0"  # Bump whenever parsing output can change.
 _PDF_MAGIC = b"%PDF-"
@@ -228,7 +236,7 @@ class IngestionService:
 
         # 2. Idempotency: the same bytes with the same parser version are parsed once.
         cached = self._memory_cache.get(doc_id)
-        if cached is None and self.config.output_dir is not None:
+        if cached is None and (self.config.output_dir is not None or self.config.upload_to_gcs):
             cached = self._load_cached(doc_id)
         if cached is not None:
             self._memory_cache[doc_id] = cached
@@ -448,12 +456,87 @@ class IngestionService:
 
     def _finalize_layout(self, pages: list[Page]) -> None:
         """Cross-page steps: headers and footers, then reading order per page (in place)."""
-        raise NotImplementedError
+        cfg = self.config.layout
+        mark_headers_and_footers(pages, cfg)
+        for page in pages:
+            body_size = body_font_size(page.blocks)
+            for block in page.blocks:
+                block.block_type = classify_block_type(block, body_size, page.height, config=cfg)
+            columns = detect_columns(page.blocks, page.width, cfg)
+            assign_columns(page.blocks, columns)
+            page.num_columns = len(columns)
+            page.blocks = reading_order(page.blocks, page.width, page.height, config=cfg)
 
     def _load_cached(self, doc_id: str) -> Document | None:
-        """Return a cached Document with the current ``PARSER_VERSION``, else None."""
-        raise NotImplementedError
+        """Return a cached Document with the current ``PARSER_VERSION``, else None.
+
+        Looks in ``output_dir`` first, then (if ``upload_to_gcs``) at
+        ``gs://<bucket>/parsed/<doc_id>.json``. A cache must never break ingestion: a
+        missing, unreadable or out-of-date copy, or an unreachable bucket, is a miss and
+        the PDF is simply parsed again.
+        """
+        if self.config.output_dir is not None:
+            path = self._cache_path(doc_id)
+            if path.is_file():
+                try:
+                    cached = _current_document(path.read_bytes(), doc_id)
+                except OSError as exc:
+                    logger.warning("cannot read cached %s: %s", path, exc)
+                    cached = None
+                if cached is not None:
+                    return cached
+
+        if self.config.upload_to_gcs:
+            key = _gcs_key(doc_id)
+            try:
+                if storage.exists(key):
+                    return _current_document(storage.download_bytes(key), doc_id)
+            except Exception as exc:  # Network, credentials, quota: all just a miss.
+                logger.warning("GCS cache lookup for %s failed: %s", key, exc)
+        return None
 
     def _save(self, document: Document) -> None:
-        """Write JSON to ``output_dir`` and, if enabled, upload it with ``lexguard.storage``."""
-        raise NotImplementedError
+        """Write JSON to ``output_dir`` and, if enabled, upload it with ``lexguard.storage``.
+
+        The local write is atomic (temp file, then rename), so a crash or a concurrent
+        reader never sees half a JSON file. Errors are raised: the caller asked for the
+        copy to be stored, so silently losing it would be worse than failing loudly.
+        """
+        data = document.to_json_bytes()
+        if self.config.output_dir is not None:
+            path = self._cache_path(document.doc_id)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            try:
+                tmp.write_bytes(data)
+                os.replace(tmp, path)
+            finally:
+                tmp.unlink(missing_ok=True)
+        if self.config.upload_to_gcs:
+            storage.upload_bytes(_gcs_key(document.doc_id), data, content_type="application/json")
+
+    def _cache_path(self, doc_id: str) -> Path:
+        """Local JSON path for a document; only valid when ``output_dir`` is set."""
+        assert self.config.output_dir is not None
+        return self.config.output_dir / f"{doc_id}.json"
+
+
+def _gcs_key(doc_id: str) -> str:
+    """Object key of the parsed JSON in the bucket."""
+    return f"parsed/{doc_id}.json"
+
+
+def _current_document(data: bytes, doc_id: str) -> Document | None:
+    """Parse cached JSON; None unless it is this document from this parser and schema."""
+    try:
+        document = Document.from_json_bytes(data)
+    except (ValueError, UnicodeDecodeError) as exc:  # pydantic's ValidationError is one.
+        logger.warning("ignoring unreadable cached document %s: %s", doc_id, exc)
+        return None
+    if (
+        document.doc_id != doc_id
+        or document.metadata.parser_version != PARSER_VERSION
+        or document.schema_version != SCHEMA_VERSION
+    ):
+        return None
+    return document

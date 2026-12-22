@@ -35,6 +35,8 @@ dev = [
 line-length = 100
 target-version = "py311"
 src = ["src", "tests"]
+# Scratch notebooks (notebooks/, notebooks1/) are exploration, not shipped code.
+extend-exclude = ["notebooks*"]
 
 [tool.ruff.lint]
 select = [
