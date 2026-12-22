@@ -7,8 +7,14 @@ requires-python = ">=3.11"
 dependencies = [
     "email-validator>=2.4.0",
     "google-cloud-storage>=3.18.1",
+    "numpy>=2.4.6",
+    "opencv-python-headless>=5.1.0.95",
+    "pillow>=13.0.0",
     "psycopg[binary]>=3.3.10",
     "pydantic-settings>=2.16.4",
+    "pymupdf>=1.26,<2", # 2.x has no Intel-mac wheels and pulls onnxruntime
+    "pytesseract>=0.3.13",
+    "rapidfuzz>=3.14.7",
     "redis>=8.2.0",
 ]
 
@@ -29,6 +35,8 @@ dev = [
 line-length = 100
 target-version = "py311"
 src = ["src", "tests"]
+# Scratch notebooks (notebooks/, notebooks1/) are exploration, not shipped code.
+extend-exclude = ["notebooks*"]
 
 [tool.ruff.lint]
 select = [
@@ -51,11 +59,23 @@ strict = true
 warn_unreachable = true
 pretty = true
 plugins = ["pydantic.mypy"]
+# PyMuPDF 1.x ships partial annotations: allow calling its unannotated functions.
+untyped_calls_exclude = ["pymupdf"]
 
 # google-cloud-storage ships without type information.
 [[tool.mypy.overrides]]
 module = ["google.cloud", "google.cloud.*"]
 ignore_missing_imports = true
+
+# pytesseract ships without type information.
+[[tool.mypy.overrides]]
+module = ["pytesseract", "pytesseract.*"]
+ignore_missing_imports = true
+
+# Point the editor's language server (basedpyright/pyright) at uv's virtualenv.
+[tool.basedpyright]
+venvPath = "."
+venv = ".venv"
 
 [tool.pydantic-mypy]
 init_typed = true
