@@ -94,3 +94,12 @@ What the numbers say
        A threshold of about 0.75 would also catch most of medium. The exceptions are the two
        EDGAR scans with confidence just over 0.75 (kimberlyclark heavy, garan medium), which
        still have 11-22% CER.
+
+
+
+
+
+---
+Questions
+
+1. how to detect table which strategy works for what and which is not working
