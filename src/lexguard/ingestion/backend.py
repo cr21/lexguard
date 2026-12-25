@@ -66,6 +66,39 @@ class PageInfo:
     rotation: int
 
 
+@dataclass(frozen=True, slots=True)
+class RawTableCell:
+    """One cell as the PDF library reports it. Day 3.
+
+    ``text`` is None for positions covered by a merged neighbour (PyMuPDF reports those
+    as None). Coordinates are PDF points, top-left origin, after rotation.
+    """
+
+    row: int
+    col: int
+    text: str | None
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+
+
+@dataclass(frozen=True, slots=True)
+class RawTable:
+    """A table the PDF library found, before LexGuard cleans it up. Day 3."""
+
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+    n_rows: int
+    n_cols: int
+    cells: list[RawTableCell]
+    header_names: list[str]  # The library's guess at column names; may be empty.
+    header_is_external: bool  # True when the header row sits above the table bbox.
+    strategy: str  # "lines" (ruled tables) or "text" (aligned whitespace).
+
+
 class PdfBackend(Protocol):
     """What the rest of ingestion needs from a PDF library. Nothing more."""
 
@@ -100,6 +133,10 @@ class PdfBackend(Protocol):
 
     def close(self) -> None:
         """Release the file handle and native memory."""
+        ...
+
+    def find_tables(self, page_number: int, strategy: str = "lines") -> list[RawTable]:
+        """Day 3: tables found on the page with the given strategy ("lines" or "text")."""
         ...
 
 
@@ -255,6 +292,25 @@ class PyMuPDFBackend:
         """See ``PdfBackend.close``."""
         if not self._doc.is_closed:
             self._doc.close()
+
+    def find_tables(self, page_number: int, strategy: str = "lines") -> list[RawTable]:
+        """See ``PdfBackend.find_tables``. Day 3.
+
+        Implementation notes:
+            * ``page.find_tables(strategy=strategy)`` returns a TableFinder; iterate
+              ``finder.tables``.
+            * For each table: ``table.extract()`` gives rows of cell texts (None for
+              positions covered by a merged cell); ``table.rows[i].cells[j]`` gives each
+              cell's rectangle (also None when merged away). Build ``RawTableCell`` from
+              both.
+            * ``table.header.names`` and ``table.header.external`` fill the header fields.
+            * Rotated pages: apply the same rotation matrix you used in ``spans`` so table
+              boxes share the top-left convention.
+            * "lines" needs ruling lines (bordered tables). "text" finds borderless tables
+              from alignment but produces more false positives (two-column prose, signature
+              blocks). Try "lines" first; use "text" only on TABLE-candidate blocks.
+        """
+        raise NotImplementedError
 
     def __enter__(self) -> PyMuPDFBackend:
         """Return self."""

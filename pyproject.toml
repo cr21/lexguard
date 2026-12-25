@@ -77,6 +77,11 @@ ignore_missing_imports = true
 venvPath = "."
 venv = ".venv"
 
+# Docling is optional (not installed by default; no Intel-mac wheels for PyTorch).
+[[tool.mypy.overrides]]
+module = ["docling", "docling.*", "docling_core", "docling_core.*"]
+ignore_missing_imports = true
+
 [tool.pydantic-mypy]
 init_typed = true
 warn_required_dynamic_aliases = true

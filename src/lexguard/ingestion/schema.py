@@ -181,6 +181,85 @@ class Word(BaseModel):
     )
 
 
+class TableSource(StrEnum):
+    """Which extractor produced a table. Day 3."""
+
+    PYMUPDF = "pymupdf"  # page.find_tables() on the native text layer.
+    DOCLING = "docling"  # Docling's TableFormer, used as the fallback for hard tables.
+
+
+class TableCell(BaseModel):
+    """One cell of a table, addressed by its top-left grid position. Day 3.
+
+    A merged cell is stored ONCE, at its top-left position, with ``row_span`` /
+    ``col_span`` > 1. The positions it covers have no cell of their own.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    row: int = Field(ge=0)
+    col: int = Field(ge=0)
+    row_span: int = Field(default=1, ge=1)
+    col_span: int = Field(default=1, ge=1)
+    text: str = ""
+    bbox: BBox | None = Field(default=None, description="None when the extractor gives none.")
+    is_header: bool = False
+
+
+class Table(BaseModel):
+    """A table rebuilt as a grid, with enough geometry to cite it. Day 3.
+
+    The grid (cells with spans) is the source of truth. Markdown and HTML are renderings
+    made on demand: Markdown cannot express merged cells, HTML can.
+    """
+
+    table_id: str = Field(description="Stable id: '<doc_id[:12]>-p<page>-t<index>'.")
+    page_number: int = Field(ge=1)
+    bbox: BBox
+    n_rows: int = Field(ge=1)
+    n_cols: int = Field(ge=1)
+    cells: list[TableCell] = Field(default_factory=list)
+    header_rows: int = Field(default=0, ge=0, description="Leading rows that are headers.")
+    caption: str | None = Field(default=None, description="e.g. 'Schedule A - Fees'.")
+    source: TableSource
+    continues_from: str | None = Field(
+        default=None,
+        description="table_id of the part on the previous page when a table spans pages.",
+    )
+    warnings: list[str] = Field(default_factory=list)
+
+    def grid(self) -> list[list[str]]:
+        """Return an ``n_rows`` x ``n_cols`` list of cell texts.
+
+        A merged cell's text goes in its top-left position; the other positions it covers
+        get an empty string. Positions with no cell at all also get an empty string.
+        """
+        raise NotImplementedError
+
+    def to_markdown(self) -> str:
+        """Render as a GitHub-style Markdown table, for prompts and chunks.
+
+        Use the first header row as the Markdown header (or blank headers if there are
+        none). Escape pipes in cell text and replace newlines with spaces. Merged cells
+        are lost here; that is acceptable because ``to_html`` keeps them.
+        """
+        raise NotImplementedError
+
+    def to_html(self) -> str:
+        """Render as a minimal HTML table with ``rowspan`` and ``colspan``, header rows in
+        ``<thead>`` with ``<th>``. Escape cell text. Used where merged cells matter."""
+        raise NotImplementedError
+
+    def to_records(self) -> list[dict[str, str]]:
+        """Return body rows as dicts keyed by header text, e.g.
+        ``[{"Service": "Support", "Fee (USD)": "1,200"}]``.
+
+        With several header rows, join them per column with " / ". With no header rows,
+        use "col_0", "col_1"... as keys. Used by Day 4 extraction and Day 9 risk rules.
+        """
+        raise NotImplementedError
+
+
 class Block(BaseModel):
     """A run of text the reader sees as one unit: a paragraph, a heading, a list item."""
 
@@ -208,6 +287,10 @@ class Block(BaseModel):
             "off-page). Kept, not dropped: Day 14 uses it to catch hidden prompt injection."
         ),
     )
+    table_id: str | None = Field(
+        default=None,
+        description="Day 3: set on TABLE blocks that lie inside a parsed Table's bbox.",
+    )
 
 
 class Page(BaseModel):
@@ -225,6 +308,7 @@ class Page(BaseModel):
         default_factory=list,
         description="Human-readable notes, e.g. 'low OCR confidence', 'garbled text layer'.",
     )
+    tables: list[Table] = Field(default_factory=list, description="Day 3: parsed tables.")
 
     def text(self, *, include_furniture: bool = False) -> str:
         """Return the page text in reading order, blocks joined by blank lines.

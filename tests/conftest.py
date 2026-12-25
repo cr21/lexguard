@@ -141,17 +141,30 @@ _SIGNATURE_PREFIX = "By: "
 _SIGNATURE_RULE_LENGTH = 150.0
 
 
-def _draw_body_line(page: pymupdf.Page, baseline: float, line: str) -> None:
+def _draw_furniture(page: pymupdf.Page, number: int, total: int) -> None:
+    """Draw the running header and the "Page N of M" footer."""
+    # Header: small, at the very top, identical on every page.
+    page.insert_text((MARGIN, 40), HEADER_TEXT, fontsize=9, fontname="helv")
+    # Footer: centred near the bottom, changes only in the page number.
+    footer = footer_text(number, total)
+    width = pymupdf.get_text_length(footer, fontname="helv", fontsize=9)
+    page.insert_text(((PAGE_WIDTH - width) / 2, PAGE_HEIGHT - 36), footer, fontsize=9)
+
+
+def _draw_body_line(
+    page: pymupdf.Page, baseline: float, line: str, *, indent: float = 0.0, fontname: str = "helv"
+) -> None:
     """Draw one 11pt body line; signature lines get a rule between "By:" and the rest."""
-    x = MARGIN
+    x = MARGIN + indent
     if line.startswith(_SIGNATURE_PREFIX):
         page.insert_text((x, baseline), _SIGNATURE_PREFIX.strip(), fontsize=11)
         x += pymupdf.get_text_length(_SIGNATURE_PREFIX, fontsize=11)
         page.draw_line((x, baseline + 1), (x + _SIGNATURE_RULE_LENGTH, baseline + 1), width=0.6)
         x += _SIGNATURE_RULE_LENGTH + 8
         line = line[len(_SIGNATURE_PREFIX) :]
-    assert x + pymupdf.get_text_length(line, fontsize=11) <= PAGE_WIDTH - MARGIN, line
-    page.insert_text((x, baseline), line, fontsize=11, fontname="helv")
+    width = pymupdf.get_text_length(line, fontname=fontname, fontsize=11)
+    assert x + width <= PAGE_WIDTH - MARGIN, line
+    page.insert_text((x, baseline), line, fontsize=11, fontname=fontname)
 
 
 def _build_native(path: Path) -> Path:
@@ -159,12 +172,7 @@ def _build_native(path: Path) -> Path:
     line_height = 15.0
     for number, (heading, first, second) in enumerate(NATIVE_PAGES, start=1):
         page = _new_page(doc)
-        # Header: small, at the very top, identical on every page.
-        page.insert_text((MARGIN, 40), HEADER_TEXT, fontsize=9, fontname="helv")
-        # Footer: centred near the bottom, changes only in the page number.
-        footer = footer_text(number)
-        width = pymupdf.get_text_length(footer, fontname="helv", fontsize=9)
-        page.insert_text(((PAGE_WIDTH - width) / 2, PAGE_HEIGHT - 36), footer, fontsize=9)
+        _draw_furniture(page, number, NATIVE_PAGE_COUNT)
         # Bold heading (Helvetica-Bold sets the bold bit, 16, in span flags).
         page.insert_text((MARGIN, 100), heading, fontsize=14, fontname="hebo")
         # Paragraphs drawn line by line so the hyphenated break lands exactly where we say.
@@ -174,6 +182,28 @@ def _build_native(path: Path) -> Path:
                 _draw_body_line(page, y, line)
                 y += line_height
             y += line_height  # blank line between paragraphs
+    return _save(doc, path)
+
+
+def _build_nested_clauses(path: Path) -> Path:
+    doc = pymupdf.open()
+    line_height = 14.0
+    # The parser splits unnumbered paragraphs by the gap alone, so leave a full blank line.
+    paragraph_gap = 14.0
+    indent = 24.0
+    body_bottom = PAGE_HEIGHT - 84  # Well clear of the footer band.
+    for number, entries in enumerate(NESTED_CLAUSES_PAGES, start=1):
+        page = _new_page(doc)
+        _draw_furniture(page, number, len(NESTED_CLAUSES_PAGES))
+        y = 100.0
+        for depth, is_bold, lines in entries:
+            for line in lines:
+                assert y <= body_bottom, f"page {number} is too long at: {line!r}"
+                _draw_body_line(
+                    page, y, line, indent=depth * indent, fontname="hebo" if is_bold else "helv"
+                )
+                y += line_height
+            y += paragraph_gap
     return _save(doc, path)
 
 
@@ -332,3 +362,214 @@ def garbled_pdf(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A PDF whose text layer is junk: write private-use characters (U+E000 range) so
     extraction returns garbage. Detection must route it to OCR."""
     return _build_garbled(tmp_path_factory.mktemp("pdfs") / "garbled.pdf")
+
+
+# --- Day 3 fixtures ----------------------------------------------------------------------
+
+# Rows of the fee schedule (header first). Tests compare to_records() against these.
+FEE_HEADER = ["Service", "Tier", "Fees (USD) / Monthly", "Fees (USD) / Annual"]
+FEE_ROWS = [
+    ["Platform licence", "Standard", "1,200", "13,200"],
+    ["Platform licence", "Premium", "2,500", "27,500"],
+    ["Support", "Business hours", "300", "3,300"],
+    ["Support", "24x7", "900", "9,900"],
+    ["Onboarding", "One-time", "-", "5,000"],
+]
+
+# The clause tree nested_clauses_pdf must produce: (path, title), in document order.
+EXPECTED_OUTLINE = [
+    ("Preamble", None),
+    ("Recitals", None),
+    ("1", "Definitions"),
+    ("2", "Term"),
+    ("3", "Termination"),
+    ("3.1", "Termination for Convenience"),
+    ("3.2", "Termination for Cause"),
+    ("3.2(a)", None),
+    ("3.2(b)", None),
+    ("3.2(b)(i)", None),
+    ("3.2(b)(ii)", None),
+    ("Signatures", None),
+    ("Exhibit A", "Service Levels"),
+    ("Exhibit A > 1", "Availability"),
+    ("Exhibit A > 2", "Service Credits"),
+]
+
+# nested_clauses_pdf content, one list per page: (nesting depth, is bold, physical lines).
+# Each entry becomes one parsed block (two for a "By:" line, split at the signature rule),
+# so two rules apply when editing the text:
+#   * no line after an entry's first may open with a clause number: the parser would start
+#     a new block there ("Section 3.2" in clause 2 is deliberately mid-line);
+#   * the last entry of page 1 and the first of page 2 are one sentence: clause 3.2(b).
+NESTED_CLAUSES_PAGES: list[list[tuple[int, bool, list[str]]]] = [
+    [
+        (0, True, [TITLE_TEXT]),
+        (
+            0,
+            False,
+            [
+                "This Master Services Agreement is entered into between Acme Cloud, Inc.",
+                '("Provider") and Birch Retail LLC ("Customer").',
+            ],
+        ),
+        (
+            0,
+            False,
+            [
+                "WHEREAS, Provider offers hosted software and related support services to",
+                "business customers; and",
+            ],
+        ),
+        (
+            0,
+            False,
+            ["WHEREAS, Customer wishes to purchase those services on the terms set out below."],
+        ),
+        (0, True, ["1. Definitions"]),
+        (
+            0,
+            False,
+            [
+                '"Affiliate" means any entity that controls, is controlled by, or is under common',
+                "control with a party.",
+            ],
+        ),
+        (
+            0,
+            False,
+            [
+                'The parties sign this Agreement on January 15, 2026 (the "Effective Date"), and',
+                "every period in it is counted from that day.",
+            ],
+        ),
+        (0, True, ["2. Term"]),
+        (
+            0,
+            False,
+            [
+                "This Agreement begins on the Effective Date and continues for three years unless",
+                "it is ended earlier as set forth in Section 3.2 or by mutual written agreement.",
+            ],
+        ),
+        (0, True, ["3. Termination"]),
+        (
+            0,
+            False,
+            [
+                "3.1 Termination for Convenience. Customer may terminate this Agreement at any",
+                "time by giving Provider ninety days' written notice.",
+            ],
+        ),
+        (
+            0,
+            False,
+            [
+                "3.2 Termination for Cause. Either party may terminate this Agreement with",
+                "immediate effect by written notice if:",
+            ],
+        ),
+        (
+            1,
+            False,
+            [
+                "(a) the other party materially breaches this Agreement and does not cure the",
+                "breach within thirty days after written notice; or",
+            ],
+        ),
+        (
+            1,
+            False,
+            [
+                "(b) the other party becomes insolvent, makes an assignment for the benefit of",
+                "creditors, or becomes the subject of a bankruptcy petition that is not",
+            ],
+        ),
+    ],
+    [
+        (
+            1,
+            False,
+            [
+                "dismissed within sixty days after filing, in which case the terminating party",
+                "must:",
+            ],
+        ),
+        (
+            2,
+            False,
+            [
+                "(i) deliver written notice of termination to the other party and to any",
+                "court-appointed trustee; and",
+            ],
+        ),
+        (
+            2,
+            False,
+            [
+                "(ii) return or destroy all Confidential Information of the other party within",
+                "thirty days after the termination date.",
+            ],
+        ),
+        (
+            0,
+            False,
+            [
+                "IN WITNESS WHEREOF, the parties have caused this Agreement to be executed by",
+                "their duly authorized representatives as of the Effective Date.",
+            ],
+        ),
+        (0, False, ["By: Name: Jane Smith  Title: Chief Executive Officer"]),
+        (0, False, ["By: Name: John Doe  Title: General Counsel"]),
+    ],
+    [
+        (0, True, ["EXHIBIT A - Service Levels"]),
+        (
+            0,
+            False,
+            [
+                "1. Availability. Provider shall make the Services available at least 99.9% of the",
+                "time in each calendar month, excluding scheduled maintenance.",
+            ],
+        ),
+        (
+            0,
+            False,
+            [
+                "2. Service Credits. If Provider misses the availability target in a month,",
+                "Customer receives a credit of five percent of the fees paid for that month.",
+            ],
+        ),
+    ],
+]
+
+
+@pytest.fixture(scope="session")
+def fee_schedule_pdf(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A 3-page native PDF built in code.
+
+    Page 1: a short clause, then the caption 'Schedule A - Fees' and a RULED table
+    (draw cell borders with ``page.draw_rect``) with FEE_HEADER as a two-row grouped header
+    ('Fees (USD)' merged over 'Monthly' and 'Annual'), then the first 3 of FEE_ROWS, ending
+    near the bottom of the page.
+    Page 2: the remaining FEE_ROWS at the top of the page, header repeated (a table that
+    continues across the page break).
+    Page 3: a signature block laid out as a 2x3 grid ('By:', 'Name:', 'Title:' under each
+    party) that must NOT be accepted as a table.
+    """
+    raise NotImplementedError
+
+
+@pytest.fixture(scope="session")
+def nested_clauses_pdf(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A 3-page native contract whose clause tree is exactly EXPECTED_OUTLINE.
+
+    Include: a title and parties (Preamble); two WHEREAS paragraphs (Recitals);
+    '1. Definitions' with '"Affiliate" means ...' and an inline '(the "Effective Date")';
+    '3.2 Termination for Cause.' with a lead-in sentence ending in a colon, then (a), (b),
+    and under (b) the items (i) and (ii); clause 3.2(b) must start on page 1 and continue
+    on page 2; a sentence in 2 containing 'as set forth in Section 3.2' (a cross-reference);
+    'IN WITNESS WHEREOF' and signature lines; 'EXHIBIT A - Service Levels' on page 3
+    with its own '1.' and '2.'. Use the same header/footer helpers as native_pdf.
+    The text is in ``NESTED_CLAUSES_PAGES``.
+    """
+    return _build_nested_clauses(tmp_path_factory.mktemp("pdfs") / "nested_clauses.pdf")

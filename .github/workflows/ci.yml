@@ -16,6 +16,28 @@ jobs:
   check:
     name: Lint, type check and unit tests
     runs-on: ubuntu-latest
+    # Day 3: a real Postgres (with pgvector, same image as docker-compose) for the store
+    # tests. The app reads POSTGRES__* exactly as it does locally.
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: lexguard
+          POSTGRES_PASSWORD: lexguard
+          POSTGRES_DB: lexguard
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U lexguard -d lexguard"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      POSTGRES__HOST: localhost
+      POSTGRES__PORT: "5432"
+      POSTGRES__USER: lexguard
+      POSTGRES__PASSWORD: lexguard
+      POSTGRES__DB: lexguard
     steps:
       # This repository uses SHA-256 object IDs. actions/checkout always creates a
       # SHA-1 repository and then cannot fetch 64-character commit IDs, so check out
